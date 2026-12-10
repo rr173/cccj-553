@@ -1,0 +1,619 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["releases/**", "go/mcap/*"]
+  pull_request:
+    branches: ["**"]
+
+jobs:
+  cpp:
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang, gcc]
+    defaults:
+      run:
+        working-directory: cpp
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+      - uses: actions/cache@v6
+        with:
+          path: ~/.conan2/p
+          key: ${{ runner.os }}-conan2-${{ hashFiles('cpp/**/conanfile.py') }}
+      - run: make ci-format-check
+      - run: make ci-${{ matrix.compiler }}
+      - run: make test-host
+      - run: make test-examples-host
+      - run: make run-examples-host
+
+  # Native aarch64 coverage for the hardware-specific code paths (e.g. the
+  # ARM CRC32 kernel in crc32.hpp), building on the host like cpp-windows
+  # does rather than through the docker CI image.
+  cpp-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+          - compiler: clang
+            cc: clang
+            cxx: clang++
+    defaults:
+      run:
+        working-directory: cpp
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+      - uses: actions/cache@v6
+        with:
+          path: ~/.conan2/p
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.compiler }}-conan2-${{ hashFiles('cpp/**/conanfile.py') }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+      - run: pip install "conan>=2.0,<3"
+      - run: bash build.sh --build-tests-only
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+      - run: ./test/build/Debug/bin/unit-tests
+      - run: ./test/build/Debug/bin/unit-tests-nocompress
+
+  cpp-windows:
+    runs-on: windows-latest
+    # Successful runs take one to two minutes with a warm Conan cache; this only bounds hangs.
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: cpp
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+      - uses: actions/cache@v6
+        with:
+          path: ~/.conan2/p
+          key: ${{ runner.os }}-conan2-${{ hashFiles('cpp/**/conanfile.py') }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+      - run: pip install "conan>=2.0,<3"
+      - run: bash build.sh --build-tests-only
+      - run: ./test/build/Debug/bin/unit-tests
+
+  go:
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.work
+          cache-dependency-path: |
+            go/go.work
+            go/go.work.sum
+            go/**/go.mod
+            go/**/go.sum
+      - name: install golangci-lint
+        run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+      - run: make lint
+      - run: make test
+      - name: Check library version
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/go/mcap/v')
+        run: |
+          source_version="$(sed -nE 's/^var Version = "(.*)"$/\1/p' mcap/version.go)"
+          tag_version="${GITHUB_REF#refs/tags/go/mcap/}"
+          if [ "$source_version" != "$tag_version" ]; then
+            echo "::error::go/mcap/version.go Version ($source_version) does not match release tag ($tag_version)"
+            exit 1
+          fi
+          echo "go/mcap/version.go Version ($source_version) matches release tag"
+
+  python:
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: python
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: make lint
+      - run: make test
+      - run: make examples
+      - run: make build
+      - name: Publish mcap to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        with:
+          packages-dir: python/mcap/dist
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+          attestations: false # https://github.com/pypa/gh-action-pypi-publish/issues/283#issuecomment-2499296440
+
+      - name: Publish mcap-protobuf-support to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+          packages-dir: python/mcap-protobuf-support/dist
+          attestations: false # https://github.com/pypa/gh-action-pypi-publish/issues/283#issuecomment-2499296440
+
+      - name: Publish mcap-ros1-support to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+          packages-dir: python/mcap-ros1-support/dist
+          attestations: false # https://github.com/pypa/gh-action-pypi-publish/issues/283#issuecomment-2499296440
+
+      - name: Publish mcap-ros2-support to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+          packages-dir: python/mcap-ros2-support/dist
+          attestations: false # https://github.com/pypa/gh-action-pypi-publish/issues/283#issuecomment-2499296440
+
+      - name: Publish mcap to PyPI
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/python/mcap/v')
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/mcap/dist
+
+      - name: Publish mcap-protobuf-support to PyPI
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/python/mcap-protobuf-support/v')
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/mcap-protobuf-support/dist
+
+      - name: Publish mcap-ros1-support to PyPI
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/python/mcap-ros1-support/v')
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/mcap-ros1-support/dist
+
+      - name: Publish mcap-ros2-support to PyPI
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/python/mcap-ros2-support/v')
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/mcap-ros2-support/dist
+
+  rust:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- --no-deps -D warnings
+      - run: cargo clippy -p mcap --no-default-features --all-targets -- --no-deps -D warnings
+      - run: cargo clippy -p mcap --no-default-features --features lz4 --all-targets -- --no-deps -D warnings
+      - run: cargo clippy -p mcap --no-default-features --features zstd --all-targets -- --no-deps -D warnings
+      - run: cargo clippy -p mcap --no-default-features --features tokio --all-targets -- --no-deps -D warnings
+      - run: cargo clippy -p mcap --no-default-features --features tokio,lz4 --all-targets -- --no-deps -D warnings
+      - run: cargo clippy -p mcap --no-default-features --features tokio,zstd --all-targets -- --no-deps -D warnings
+      - run: cargo build --workspace --all-features
+      - run: cargo test --workspace --all-features
+      - run: cargo build -p mcap --all-features --target wasm32-unknown-unknown
+      - run: cargo clippy -p mcap --all-features --target wasm32-unknown-unknown -- --no-deps -D warnings
+
+      # Verify the crate builds with the rust-version declared in rust/mcap/Cargo.toml,
+      # using the committed Cargo.lock so we test our own MSRV rather than dependencies.
+      - uses: taiki-e/install-action@v2.90.11
+        with:
+          tool: cargo-msrv
+      - run: cargo msrv verify --manifest-path rust/mcap/Cargo.toml -- cargo check -p mcap --all-features --locked
+
+      - run: cargo publish -p mcap --dry-run
+      - name: "publish to crates.io"
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/rust/v')
+        run: cargo publish -p mcap
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.RUST_CRATES_IO_TOKEN }}
+
+  swift:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+      - name: Check Swift version matches tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/swift/v')
+        run: |
+          source_version="$(grep -m1 '^public let mcapVersion = ' swift/mcap/Version.swift | sed -E 's/^public let mcapVersion = "(.*)"/\1/')"
+          tag_version="${GITHUB_REF#refs/tags/releases/swift/v}"
+          if [ "$source_version" != "$tag_version" ]; then
+            echo "::error::swift/mcap/Version.swift mcapVersion ($source_version) does not match release tag ($tag_version)"
+            exit 1
+          fi
+          echo "Swift mcapVersion ($source_version) matches release tag"
+      - uses: ./.github/actions/setup-swift
+        with:
+          swift-version: "6.4.1"
+      - run: docker run -t --rm -v $(pwd):/work -w /work ghcr.io/realm/swiftlint:0.62.2
+      - run: docker run -t --rm -v $(pwd):/work ghcr.io/nicklockwood/swiftformat:0.58.6 --lint /work
+      - run: swift build
+      - run: swift test
+  typescript:
+    runs-on: ubuntu-26.04
+
+    permissions:
+      contents: read
+      # https://docs.npmjs.com/generating-provenance-statements#publishing-packages-with-provenance-via-github-actions
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+      - run: corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: yarn
+          registry-url: https://registry.npmjs.org
+      - run: yarn install --immutable
+      - run: yarn dedupe --check
+      - run: yarn fmt:check
+      - run: yarn workspace @mcap/core lint:ci
+      - run: yarn workspace @mcap/core build
+      - run: yarn workspace @mcap/support lint:ci
+      - run: yarn workspace @mcap/support build
+      - run: yarn workspace @mcap/nodejs lint:ci
+      - run: yarn workspace @mcap/nodejs build
+      - run: yarn workspace @mcap/browser lint:ci
+      - run: yarn workspace @mcap/browser build
+      - run: yarn typescript:test
+
+      - name: Check @mcap/core version matches tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/typescript/core/v')
+        run: |
+          package_version="$(node -p "require('./typescript/core/package.json').version")"
+          source_version="$(node -e "const fs = require('fs'); const match = fs.readFileSync('typescript/core/src/version.ts', 'utf8').match(/export const VERSION = \"([^\"]+)\"/); if (!match) process.exit(2); console.log(match[1]);")"
+          tag_version="${GITHUB_REF#refs/tags/releases/typescript/core/v}"
+          if [ "$package_version" != "$tag_version" ]; then
+            echo "::error::typescript/core/package.json version ($package_version) does not match release tag ($tag_version)"
+            exit 1
+          fi
+          if [ "$source_version" != "$tag_version" ]; then
+            echo "::error::typescript/core/src/version.ts VERSION ($source_version) does not match release tag ($tag_version)"
+            exit 1
+          fi
+          echo "@mcap/core versions ($tag_version) match release tag"
+      - name: Publish @mcap/core to NPM
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/typescript/core/v')
+        run: yarn workspace @mcap/core npm publish --provenance --access public
+
+      - name: Publish @mcap/support to NPM
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/typescript/support/v')
+        run: yarn workspace @mcap/support npm publish --provenance --access public
+
+      - name: Publish @mcap/nodejs to NPM
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/typescript/nodejs/v')
+        run: yarn workspace @mcap/nodejs npm publish --provenance --access public
+
+      - name: Publish @mcap/browser to NPM
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/typescript/browser/v')
+        run: yarn workspace @mcap/browser npm publish --provenance --access public
+
+  typescript-examples:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+      - run: corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: yarn
+      - run: yarn install --immutable
+      - run: yarn workspace @foxglove/mcap-benchmarks lint:ci
+      - run: yarn workspace @foxglove/mcap-benchmarks typecheck
+      - run: yarn workspace @foxglove/mcap-example-validate lint:ci
+      - run: yarn workspace @foxglove/mcap-example-validate typecheck
+      - run: yarn workspace @foxglove/mcap-example-bag2mcap lint:ci
+      - run: yarn workspace @foxglove/mcap-example-bag2mcap typecheck
+      - run: yarn workspace @foxglove/mcap-example-basicwriter lint:ci
+      - run: yarn workspace @foxglove/mcap-example-basicwriter typecheck
+      - run: yarn workspace @foxglove/mcap-example-flatbufferswriter lint:ci
+      - run: yarn workspace @foxglove/mcap-example-flatbufferswriter typecheck
+      - run: yarn workspace @foxglove/mcap-example-text-annotation-demo lint:ci
+      - run: yarn workspace @foxglove/mcap-example-text-annotation-demo typecheck
+      - run: yarn workspace @foxglove/mcap-example-ulog2mcap lint:ci
+      - run: yarn workspace @foxglove/mcap-example-ulog2mcap typecheck
+      - run: yarn workspace @foxglove/mcap-example-ulog2mcap typescript:test
+
+  cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            image: ubuntu-26.04
+            arch: amd64
+            target: x86_64-unknown-linux-musl
+            build: cargo zigbuild
+            exe: ""
+          - os: linux
+            image: ubuntu-26.04
+            arch: arm64
+            target: aarch64-unknown-linux-musl
+            build: cargo zigbuild
+            exe: ""
+          - os: linux
+            image: ubuntu-26.04
+            arch: arm
+            target: armv7-unknown-linux-musleabihf
+            build: cargo zigbuild
+            exe: ""
+          - os: macos
+            image: macos-latest
+            arch: amd64
+            target: x86_64-apple-darwin
+            build: cargo build
+            exe: ""
+          - os: macos
+            image: macos-latest
+            arch: arm64
+            target: aarch64-apple-darwin
+            build: cargo build
+            exe: ""
+          - os: windows
+            image: windows-latest
+            arch: amd64
+            target: x86_64-pc-windows-msvc
+            build: cargo build
+            exe: ".exe"
+          - os: windows
+            image: windows-latest
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+            build: cargo build
+            exe: ".exe"
+
+    name: cli (${{ matrix.os }}/${{ matrix.arch }})
+    runs-on: ${{ matrix.image }}
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: "0"
+      - name: Check version matches tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/mcap-cli/v')
+        run: |
+          cargo_version="$(grep -m1 '^version = ' rust/cli/Cargo.toml | sed -E 's/^version = "(.*)"/\1/')"
+          tag_version="${GITHUB_REF#refs/tags/releases/mcap-cli/v}"
+          if [ "$cargo_version" != "$tag_version" ]; then
+            echo "::error::rust/cli/Cargo.toml version ($cargo_version) does not match release tag ($tag_version)"
+            exit 1
+          fi
+          echo "rust/cli/Cargo.toml version ($cargo_version) matches release tag"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup target add ${{ matrix.target }}
+      - name: Setup Zig
+        if: matrix.os == 'linux'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - name: Install cargo-zigbuild
+        if: matrix.os == 'linux'
+        uses: taiki-e/install-action@v2.90.11
+        with:
+          tool: cargo-zigbuild@0.23.0
+          fallback: none
+      - name: Build binary
+        run: |
+          ${{ matrix.build }} -p mcap-cli --profile dist --target "${{ matrix.target }}"
+          mkdir -p rust/bin
+          cp \
+            "target/${{ matrix.target }}/dist/mcap${{ matrix.exe }}" \
+            "rust/bin/mcap-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.exe }}"
+      - if: matrix.arch == 'amd64'
+        run: rust/bin/mcap-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.exe }} --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mcap-cli-${{ matrix.os }}-${{ matrix.arch }}
+          path: rust/bin/mcap-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.exe }}
+          retention-days: 7
+      - name: Make release notes
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/mcap-cli/v')
+        run: |
+          git log --oneline --no-merges --first-parent --grep CLI --decorate-refs=refs $(git describe --tags $(git rev-list --tags=releases/mcap-cli --max-count=1))..HEAD > ${{ github.workspace }}-CHANGELOG.txt
+      - name: Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/releases/mcap-cli/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: rust/bin/*
+          body_path: ${{ github.workspace }}-CHANGELOG.txt
+          draft: false
+
+  conformance-lint:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+      - run: corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: yarn
+      - run: yarn install --immutable
+      - run: yarn workspace @foxglove/mcap-conformance lint:ci
+      - run: yarn workspace @foxglove/mcap-conformance build
+
+  conformance-cpp:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - run: corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: yarn
+      - uses: actions/cache@v6
+        with:
+          path: ~/.conan2/p
+          key: ${{ runner.os }}-conan2-${{ hashFiles('cpp/**/conanfile.py') }}
+      - run: cd cpp && make ci-clang
+      - run: yarn install --immutable
+      - run: yarn test:conformance:generate-inputs --verify
+      - run: yarn test:conformance --runner cpp-
+
+  conformance-go:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - run: corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: yarn
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.work
+          cache-dependency-path: |
+            go/go.work
+            go/go.work.sum
+            go/**/go.mod
+            go/**/go.sum
+      - run: cd go && make build-conformance-binaries
+      - run: yarn install --immutable
+      - run: yarn test:conformance:generate-inputs --verify
+      - run: yarn test:conformance --runner go-
+
+  conformance-python:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - run: corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: yarn
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: uv sync --frozen --directory python
+      - run: yarn install --immutable
+      - run: yarn test:conformance:generate-inputs --verify
+      - run: yarn test:conformance --runner py-
+
+  conformance-typescript:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - run: corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: yarn
+      - run: yarn install --immutable
+      - run: yarn test:conformance:generate-inputs --verify
+      - run: yarn test:conformance --runner ts-
+
+  conformance-kaitai-struct:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - run: corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: yarn
+      - run: yarn install --immutable
+      - run: yarn test:conformance:generate-inputs --verify
+      - run: yarn test:conformance --runner ksy-
+
+  conformance-swift:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - run: corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: yarn
+      - uses: ./.github/actions/setup-swift
+        with:
+          swift-version: "6.4.1"
+      - run: swift build
+      - run: yarn install --immutable
+      - run: yarn test:conformance:generate-inputs --verify
+      - run: yarn test:conformance --runner swift-
+
+  conformance-rust:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - run: corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: yarn
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build -p mcap --example=conformance_reader --example=conformance_reader_async --example=conformance_writer --example=conformance_indexed_reader --features=tokio
+      - run: yarn install --immutable
+      - run: yarn test:conformance:generate-inputs --verify
+      - run: yarn test:conformance --runner rust-
+
+  spellcheck:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: false
+      - run: corepack enable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: yarn
+      - run: yarn install --immutable
+      - run: echo '::add-matcher::.github/cspell-problem-matcher.json'
+      - run: yarn spellcheck --no-progress
+      - uses: taiki-e/install-action@v2.90.11
+        with:
+          tool: typos
+      - run: typos

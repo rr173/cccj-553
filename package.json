@@ -1,0 +1,50 @@
+{
+  "private": true,
+  "workspaces": {
+    "packages": [
+      "tests/conformance",
+      "typescript/benchmarks",
+      "typescript/core",
+      "typescript/examples/*",
+      "typescript/support",
+      "typescript/nodejs",
+      "typescript/browser",
+      "website"
+    ]
+  },
+  "type": "module",
+  "scripts": {
+    "fmt": "prettier --write .",
+    "fmt:check": "prettier --check .",
+    "docs:swift:start": "swift package --disable-sandbox preview-documentation --target MCAP",
+    "typedoc": "yarn typescript:build && typedoc --out __docs__/typescript --options typescript/typedoc.json",
+    "start": "yarn workspace website start",
+    "spellcheck": "cspell --relative '**'",
+    "tsc:all": "tsc --build --incremental --verbose $(git ls-files -- 'tsconfig*.json' '**/tsconfig*.json')",
+    "typescript:test": "vitest run --root typescript",
+    "typescript:build": "yarn workspace @mcap/core build && yarn workspace @mcap/support build && yarn workspace @mcap/nodejs build && yarn workspace @mcap/browser build",
+    "typescript:clean": "yarn workspace @mcap/core build --clean && yarn workspace @mcap/support build --clean && yarn workspace @mcap/nodejs build --clean && yarn workspace @mcap/browser build --clean",
+    "test:conformance:generate-inputs": "yarn workspace @foxglove/mcap-conformance generate-inputs --data-dir \"$(pwd)/tests/conformance/data\"",
+    "test:conformance": "yarn workspace @foxglove/mcap-conformance run-tests --data-dir \"$(pwd)/tests/conformance/data\""
+  },
+  "packageManager": "yarn@4.12.0",
+  "devDependencies": {
+    "@eslint/config-helpers": "0.7.0",
+    "@types/node": "24.13.4",
+    "cspell": "8.19.4",
+    "globals": "17.9.0",
+    "prettier": "3.1.0",
+    "typedoc": "0.28.20",
+    "typescript": "5.9.3",
+    "vite": "8.3.5",
+    "vitest": "5.1.0",
+    "wrangler": "4.171.1"
+  },
+  "resolutions": {
+    "postcss-selector-parser@npm:^6.0.11": "7.1.6",
+    "postcss-selector-parser@npm:^6.0.16": "7.1.6",
+    "serialize-javascript": "^7.0.5",
+    "tinypool@npm:^1.0.2": "2.1.2",
+    "uuid": "^11.1.1"
+  }
+}

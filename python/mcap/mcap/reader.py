@@ -311,8 +311,30 @@ def make_reader(
     stream: IO[bytes],
     validate_crcs: bool = False,
     decoder_factories: Iterable[DecoderFactory] = (),
+    *,
+    seal: Optional[Any] = None,
+    credential: Optional[Any] = None,
 ) -> McapReader:
-    """constructs the appropriate McapReader implementation for this data source."""
+    """constructs the appropriate McapReader implementation for this data source.
+
+    If ``seal`` (also accepted as ``credential``) is given, the resulting reader is a
+    :class:`~mcap.seal.VerifiedReader`: it uses the seal credential to fetch and
+    authenticate exactly the remote byte ranges a query needs.  A remote archive that
+    does not match the sealed original raises
+    :class:`~mcap.exceptions.IntegrityError` instead of returning a partial result.
+    """
+    if seal is not None and credential is not None:
+        raise ValueError("provide at most one of seal and credential")
+    seal = credential if credential is not None else seal
+    if seal is not None:
+        from .seal import VerifiedReader
+
+        return VerifiedReader(  # type: ignore[return-value]
+            seal,
+            stream,
+            validate_crcs=validate_crcs,
+            decoder_factories=decoder_factories,
+        )
     if stream.seekable():
         return SeekingReader(
             stream, validate_crcs=validate_crcs, decoder_factories=decoder_factories
@@ -766,3 +788,22 @@ class NonSeekingReader(McapReader):
         for record in self._stream_reader.records:
             if isinstance(record, Metadata):
                 yield record
+
+
+# Sealed-archive reading lives in :mod:`mcap.seal`; expose its main entry points here
+# too, so callers already working with reader factories can find them in one place.
+_SEAL_READER_EXPORTS = {
+    "SealCredential",
+    "SealedReader",
+    "VerifiedReader",
+    "make_sealed_reader",
+    "make_verified_reader",
+}
+
+
+def __getattr__(name: str):
+    if name in _SEAL_READER_EXPORTS:
+        import importlib
+
+        return getattr(importlib.import_module("mcap.seal"), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
